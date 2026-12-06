@@ -6,14 +6,14 @@ from flask import Flask
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
 logging.basicConfig(level=logging.INFO)
 
-# --- Мини-сервер для Render, чтобы он думал, что это сайт ---
 app = Flask(__name__)
 
 @app.route('/')
@@ -24,10 +24,10 @@ def run_flask():
     port = int(os.environ.get("PORT", 8080))
     app.run(host="0.0.0.0", port=port)
 
-# --- Код бота (без изменений) ---
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+# ---- Твои вопросы ----
 QUESTIONS = [
     ("Какой тип данных у значения 3.14?", "float"),
     ("Каким ключевым словом объявляется функция?", "def"),
@@ -43,12 +43,29 @@ QUESTIONS = [
 
 users = {}
 
+# Функция для создания кнопки "Начать заново"
+def get_restart_keyboard():
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🔄 Начать заново", callback_data="restart_quiz")
+    return builder.as_markup()
+
 async def send_question(message: Message, user_id: int):
     users[user_id]["question"] += 1
     index = users[user_id]["question"]
+
+    # Проверка на завершение викторины
     if index >= len(QUESTIONS):
-        users[user_id]["question"] = 0
-        index = 0
+        users[user_id]["question"] = -1 
+        users[user_id]["is_waiting"] = False
+        
+        await message.answer(
+            f"🎉 Поздравляю! Ты прошел всю викторину!\n"
+            f"Твой итоговый результат: {users[user_id]['score']} из {len(QUESTIONS)} баллов.\n\n"
+            f"Хочешь попробовать еще раз?",
+            reply_markup=get_restart_keyboard()
+        )
+        return
+
     users[user_id]["is_waiting"] = True
     question_text, _ = QUESTIONS[index]
     await message.answer(f"Вопрос {index + 1}/{len(QUESTIONS)}:\n\n{question_text}")
@@ -66,6 +83,11 @@ async def cmd_quiz(message: Message):
     if users[user_id]["is_waiting"]:
         await message.answer("Сначала ответь на текущий вопрос!")
         return
+    
+    # Если нажимают /quiz после завершения, обнуляем баллы для новой игры
+    if users[user_id]["question"] == -1:
+         users[user_id]["score"] = 0
+
     await send_question(message, user_id)
 
 @dp.message(Command("score"))
@@ -89,11 +111,25 @@ async def on_answer(message: Message):
         await message.answer(f"❌ Неверно. Правильный ответ: {correct}")
     await send_question(message, user_id)
 
+# Обработка нажатия на кнопку "Начать заново"
+@dp.callback_query(F.data == "restart_quiz")
+async def on_restart(callback):
+    user_id = callback.from_user.id
+    
+    # Обнуляем прогресс и баллы
+    users[user_id] = {"question": -1, "score": 0, "is_waiting": False}
+    
+    # Убираем кнопку из старого сообщения
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.answer("Начинаем заново!")
+    
+    # Запускаем первый вопрос
+    await send_question(callback.message, user_id)
+
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
-# Запускаем Flask в фоне, а бота — в основном потоке
 if __name__ == "__main__":
     threading.Thread(target=run_flask, daemon=True).start()
     asyncio.run(main())
