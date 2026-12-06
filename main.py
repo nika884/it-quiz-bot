@@ -27,7 +27,7 @@ def run_flask():
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# ---- Твои вопросы ----
+# ---- Все 10 вопросов ----
 QUESTIONS = [
     ("Какой тип данных у значения 3.14?", "float"),
     ("Каким ключевым словом объявляется функция?", "def"),
@@ -43,7 +43,6 @@ QUESTIONS = [
 
 users = {}
 
-# Функция для создания кнопки "Начать заново"
 def get_restart_keyboard():
     builder = InlineKeyboardBuilder()
     builder.button(text="🔄 Начать заново", callback_data="restart_quiz")
@@ -53,8 +52,8 @@ async def send_question(message: Message, user_id: int):
     users[user_id]["question"] += 1
     index = users[user_id]["question"]
 
-    # Проверка на завершение викторины
     if index >= len(QUESTIONS):
+        # Сбрасываем состояние, чтобы не было конфликтов
         users[user_id]["question"] = -1 
         users[user_id]["is_waiting"] = False
         
@@ -78,16 +77,9 @@ async def cmd_start(message: Message):
 @dp.message(Command("quiz"))
 async def cmd_quiz(message: Message):
     user_id = message.from_user.id
-    if user_id not in users:
-        users[user_id] = {"question": -1, "score": 0, "is_waiting": False}
-    if users[user_id]["is_waiting"]:
-        await message.answer("Сначала ответь на текущий вопрос!")
-        return
+    # ПОЛНОСТЬЮ ОЧИЩАЕМ ПАМЯТЬ ПРИ СТАРТЕ
+    users[user_id] = {"question": -1, "score": 0, "is_waiting": False}
     
-    # Если нажимают /quiz после завершения, обнуляем баллы для новой игры
-    if users[user_id]["question"] == -1:
-         users[user_id]["score"] = 0
-
     await send_question(message, user_id)
 
 @dp.message(Command("score"))
@@ -103,6 +95,12 @@ async def on_answer(message: Message):
         await message.answer("Напиши /quiz, чтобы начать!")
         return
     index = data["question"]
+    
+    # Защита от выхода за пределы списка (если что-то пошло не так)
+    if index >= len(QUESTIONS):
+        await message.answer("Ошибка! Начни заново: /quiz")
+        return
+
     _, correct = QUESTIONS[index]
     if message.text.strip().lower() == correct.lower():
         data["score"] += 1
@@ -111,19 +109,15 @@ async def on_answer(message: Message):
         await message.answer(f"❌ Неверно. Правильный ответ: {correct}")
     await send_question(message, user_id)
 
-# Обработка нажатия на кнопку "Начать заново"
 @dp.callback_query(F.data == "restart_quiz")
 async def on_restart(callback):
     user_id = callback.from_user.id
     
-    # Обнуляем прогресс и баллы
+    # ПОЛНАЯ ОЧИСТКА ПРИ РЕСТАРТЕ
     users[user_id] = {"question": -1, "score": 0, "is_waiting": False}
     
-    # Убираем кнопку из старого сообщения
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer("Начинаем заново!")
-    
-    # Запускаем первый вопрос
     await send_question(callback.message, user_id)
 
 async def main():
